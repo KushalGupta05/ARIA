@@ -17,6 +17,13 @@ export const fetchHealth = () => request('/api/health');
 export const fetchRawAlerts = () => request('/api/alerts');
 export const fetchRawAlert = id => request(`/api/alerts/${id}`);
 
+export const markOpened = id => request(`/api/alerts/${id}/opened`, {
+  method: 'PUT', body: JSON.stringify({}),
+});
+export const updateStep = (id, index, completed) => request(`/api/alerts/${id}/steps/${index}`, {
+  method: 'PUT', body: JSON.stringify({ completed }),
+});
+
 export const updateAlertStatus = (id, status, disposition = null, reason = null, closedBy = 'Analyst') =>
   request(`/api/alerts/${id}/status`, {
     method: 'PUT',
@@ -69,12 +76,6 @@ function parseJsonSafe(raw) {
   }
 }
 
-function normaliseScore(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return 0;
-  return Math.round(n <= 1 && n > 0 ? n * 100 : Math.min(Math.max(n, 0), 100));
-}
-
 export function severityFromScore(score) {
   if (score >= 80) return 'Critical';
   if (score >= 60) return 'High';
@@ -82,21 +83,19 @@ export function severityFromScore(score) {
   return 'Low';
 }
 
-export function verdictFromScore(score) {
-  if (score >= 80) return 'escalate';
-  if (score >= 55) return 'monitor';
-  return 'resolve';
-}
-
-function formatTime(ts) {
+export function formatTime(ts) {
   if (!ts) return '--:--:--';
-  const d = new Date(String(ts).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  const iso = String(ts).replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC$/, '$1T$2Z');
+  const d = new Date(iso.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
   return Number.isNaN(d.getTime()) ? String(ts) : d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
 export function adaptAlert(row) {
   const rag = parseJsonSafe(row.rag_analysis);
-  const score = normaliseScore(rag.risk_score != null ? rag.risk_score : (row.severity === 'HIGH' ? 75 : 50));
+  const { score, verdict, action } = row.recommendation;
+  const demo = rag.demo === true;
+  const classified = !demo && /^Random Forest flagged anomaly/i.test(row.ml_reasoning || '');
+  const source = demo ? 'Demo fixture' : classified ? 'ARIA ML' : 'Case store';
   const summary = rag.incident_summary || {};
   const iocObj = rag.iocs_extracted || {};
 
@@ -163,9 +162,10 @@ export function adaptAlert(row) {
 
   const rawMitre = (rag.mitre_techniques && rag.mitre_techniques.length
     ? rag.mitre_techniques
-    : rag.mitre_validation?.alert_associated || []).map(String);
-  // Filter out any "None mapped" or empty items
-  const mitre = rawMitre.filter(m => m && !m.toLowerCase().includes('none') && !m.toLowerCase().includes('not established'));
+    : rag.mitre_validation?.alert_associated || []);
+  const mappedIds = row.mapped_technique_ids;
+  const mitre = [].concat(rawMitre).filter(m => typeof m === 'string' &&
+    m.toUpperCase().match(/\bT\d{4}(?:\.\d{3})?\b/g)?.some(id => mappedIds.includes(id)));
 
   return {
     id: toUiId(row.id),
@@ -176,10 +176,12 @@ export function adaptAlert(row) {
     timestamp: row.timestamp,
     ip: row.agent_ip || iocObj.agent_ip || 'Unreported',
     agent: agentName,
-    source: rag.demo ? 'Demo fixture' : 'ARIA ML',
-    sourceLabel: rag.demo ? 'Demo fixture' : 'ARIA ML',
+    source,
+    sourceLabel: source,
+    ingestionEvent: demo ? 'Synthetic demo case loaded from the casebook' : classified
+      ? 'Host alert flagged by the ARIA Random Forest classifier' : 'Alert recorded in the ARIA case store',
     severity: severityFromScore(score),
-    verdict: verdictFromScore(score),
+    verdict,
     score,
     status: row.status || 'NEW',
     owner: row.owner || null,
@@ -187,8 +189,12 @@ export function adaptAlert(row) {
     reason: row.resolve_reason || row.reason || '',
     closedBy: row.closed_by || '',
     closedAt: row.closed_at ? formatTime(row.closed_at) : null,
+    openedAt: row.opened_at ? formatTime(row.opened_at) : null,
+    openedBy: row.opened_by || null,
+    stepsState: parseJsonSafe(row.steps_state),
     confidence: summary.confidence || 'Moderate',
-    triageAction: rag.triage_action || 'Tier-1 Investigation / Monitor Host',
+    triageAction: action,
+    mappedIds,
     mitre,
     iocs: [...new Set(iocs)],
     evidence,
@@ -207,10 +213,11 @@ export function adaptAlert(row) {
 }
 
 let _alertsInflight = null;
-export function fetchAlerts() {
-  if (_alertsInflight) return _alertsInflight;
-  _alertsInflight = fetchRawAlerts()
+export function fetchAlerts(fresh = false) {
+  if (_alertsInflight && !fresh) return _alertsInflight;
+  const pending = fetchRawAlerts()
     .then(rows => rows.map(adaptAlert).sort((a, b) => b.dbId - a.dbId))
-    .finally(() => { _alertsInflight = null; });
-  return _alertsInflight;
+    .finally(() => { if (_alertsInflight === pending) _alertsInflight = null; });
+  _alertsInflight = pending;
+  return pending;
 }

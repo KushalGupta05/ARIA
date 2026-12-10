@@ -32,6 +32,6 @@ python RAG_KnowledgeBase/MITRE_enterprise-attack/parse_attack.py -i "path/to/ent
 
 Selecting `LLM_PROVIDER=gemini` and supplying a Gemini key and enabled model sends the prompt, host details and retrieved references to that provider. The default Ollama configuration sends generation requests to the local service. [Example provider settings](.env.example)
 
-The pipeline proposes investigative associations. A high thread count or an external socket can have an ordinary operational explanation. If generation fails, the worker can save a rule-based fallback with a warning. The analyst owns the disposition.
+The pipeline proposes investigative associations. A high thread count or an external socket can have an ordinary operational explanation. If generation fails twice, the worker can save a rule-based fallback. Both generation paths apply the monitor and escalation thresholds saved in the active state directory. The analyst owns the disposition.
 
 A local integration run indexed the two example records, consumed one synthetic queue entry, generated a summary using Ollama with `qwen2.5:latest`, and saved it in the case store. The run exercised the ONNX embedding and reranking path. Retrieval relevance and narrative accuracy still need a labeled evaluation set.

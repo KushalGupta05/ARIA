@@ -103,7 +103,7 @@ export default function Dashboard() {
       : String(a.status).toUpperCase() === 'RESOLVED'
     );
     if (techniqueFilter) {
-      list = list.filter(a => (a.mitre || []).some(m => m.includes(techniqueFilter)));
+      list = list.filter(a => a.mappedIds.includes(techniqueFilter.toUpperCase()));
     }
     return list;
   }, [alerts, activeTab, techniqueFilter]);

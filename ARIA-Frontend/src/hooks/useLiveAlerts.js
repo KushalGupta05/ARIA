@@ -10,18 +10,20 @@ export function useLiveAlerts() {
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const alive = useRef(true);
+  const sequence = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fresh = false) => {
+    const current = ++sequence.current;
     try {
-      const data = await fetchAlerts();
-      if (!alive.current) return;
+      const data = await fetchAlerts(fresh === true);
+      if (!alive.current || current !== sequence.current) return;
       setAlerts(data);
       setError(null);
       setLastUpdated(new Date());
     } catch (e) {
-      if (alive.current) setError(e.message || String(e));
+      if (alive.current && current === sequence.current) setError(e.message || String(e));
     } finally {
-      if (alive.current) setLoading(false);
+      if (alive.current && current === sequence.current) setLoading(false);
     }
   }, []);
 

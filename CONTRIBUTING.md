@@ -9,13 +9,14 @@ From the repository root and with the virtual environment active, run
 ```sh
 python -m pip install -r tests/requirements.txt
 python tests/test_api.py -v
+python tests/test_worker_policy.py -v
 npm ci --prefix ARIA-Frontend
 npm run build --prefix ARIA-Frontend
 python -m playwright install chromium
 python tests/test_browser.py -v
 ```
 
-The API tests cover fresh databases, repeat seeding, technique counts, settings and case resolution. The browser test starts a temporary server, opens a synthetic case, inspects its telemetry, resolves it and reloads the page to verify persistence. On Linux, Playwright can install its system dependencies with `python -m playwright install --with-deps chromium`. [CI workflow](.github/workflows/ci.yml)
+The API tests cover first-open attribution, concurrent checklist updates, mapped and referenced techniques, saved policy thresholds and case resolution. The worker test supplies a model response and checks the recommendation in both generation paths. The browser test exercises these settings, checklist persistence, the printed report and case resolution against a temporary SQLite database. On Linux, Playwright can install its system dependencies with `python -m playwright install --with-deps chromium`. [CI workflow](.github/workflows/ci.yml)
 
 ## Report a problem
 

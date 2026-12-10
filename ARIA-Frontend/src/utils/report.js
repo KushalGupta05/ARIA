@@ -1,14 +1,10 @@
 // Builds a self-contained, print-ready 1-page incident report and opens it in a new window.
 // Independent of the app layout, so no navbar/sidebar/scroll-container clipping is possible.
 
+import { formatTime } from '../api/ariaClient.js';
+
 const esc = v => String(v ?? '—')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-function verdictLabel(a) {
-  if (a.score >= 80) return 'ESCALATE';
-  if (a.score >= 55) return 'MONITOR';
-  return 'LOW PRIORITY';
-}
 
 export function buildReportHtml(a) {
   const procs = (a.topProcesses || []).map(p => {
@@ -23,10 +19,15 @@ export function buildReportHtml(a) {
   const mitre = (a.mitre || []).length
     ? `<h2>Correlated MITRE ATT&amp;CK Techniques</h2><p class="mono">${a.mitre.map(esc).join(' &nbsp;|&nbsp; ')}</p>` : '';
 
-  const steps = (a.steps || []).map((s, i) => `<li>${esc(s)}</li>`).join('');
+  const steps = (a.steps || []).map((step, index) => {
+    const verification = a.stepsState[index];
+    const status = verification ? `Verified${verification.by ? ' by ' + verification.by : ''}${verification.at ? ' · ' + formatTime(verification.at) : ''}` : 'Pending';
+    return `<li>${esc(step)} — ${esc(status)}</li>`;
+  }).join('');
 
   const audit = [
-    `<tr><td>${esc(a.time)}</td><td>Alert ingested and classified by ARIA (${esc(a.severity)})</td></tr>`,
+    `<tr><td>${esc(a.time)}</td><td>${esc(a.ingestionEvent)}</td></tr>`,
+    a.openedAt ? `<tr><td>${esc(a.openedAt)}</td><td>First opened in SOC Console${a.openedBy ? ' by ' + esc(a.openedBy) : ''}</td></tr>` : '',
     String(a.status).toUpperCase() === 'RESOLVED'
       ? `<tr><td>${esc(a.closedAt || 'RESOLVED')}</td><td>Closed by ${esc(a.closedBy || 'Analyst')} &middot; Disposition: <b>${esc(a.disposition)}</b>${a.reason ? ` (&ldquo;${esc(a.reason)}&rdquo;)` : ''}</td></tr>`
       : `<tr><td>—</td><td>Status: ${esc(a.status)} (open)</td></tr>`,
@@ -56,7 +57,7 @@ export function buildReportHtml(a) {
   <div class="kpi">
     <div>Risk Score<b>${esc(a.score)}/100</b></div>
     <div>Severity<b>${esc(a.severity)}</b></div>
-    <div>Verdict<b>${verdictLabel(a)}</b></div>
+    <div>Verdict<b>${a.verdict === 'resolve' ? 'LOW PRIORITY' : esc(a.verdict.toUpperCase())}</b></div>
     <div>Confidence<b>${esc(a.confidence)}</b></div>
   </div>
   <h2>Automated Triage Summary</h2><p>${esc(a.reasoning)}</p>

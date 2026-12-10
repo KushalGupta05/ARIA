@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveAlerts } from '../hooks/useLiveAlerts.js';
-import { toDbId, resolveAlerts, updateAlertStatus, fetchSettings } from '../api/ariaClient.js';
+import { toDbId, resolveAlerts, updateAlertStatus, fetchSettings, markOpened, updateStep, formatTime } from '../api/ariaClient.js';
 import { TopNav } from '../components/ui.jsx';
 import { openReport } from '../utils/report.js';
 import { Shield, Cpu, Network, FileJson, CheckCircle2, AlertTriangle, ExternalLink } from 'lucide-react';
@@ -99,12 +99,14 @@ export default function Triage() {
     if (!alertId && queue.length > 0) nav(`/triage/${queue[0].id}`, { replace: true });
   }, [alertId, queue, nav]);
 
-  const [doneSteps, setDoneSteps] = useState({});
+  const [pendingSteps, setPendingSteps] = useState({});
+  const [auditError, setAuditError] = useState(null);
   const [showRaw, setShowRaw] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [analystName, setAnalystName] = useState('Analyst');
 
-  const [openedAt] = useState(new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC'));
+  const caseId = selected?.dbId;
+  const openedAt = selected?.openedAt;
 
   useEffect(() => {
     fetchSettings()
@@ -115,9 +117,35 @@ export default function Triage() {
   }, []);
 
   useEffect(() => {
-    setDoneSteps({});
     setShowRaw(false);
   }, [alertId]);
+
+  useEffect(() => {
+    if (!caseId || openedAt) return;
+    let active = true;
+    markOpened(caseId)
+      .then(() => { if (active) return refresh(true); })
+      .catch(() => { if (active) setAuditError({ caseId, message: 'Could not record the first view. Reload to retry.' }); });
+    return () => { active = false; };
+  }, [caseId, openedAt, refresh]);
+
+  const handleStep = async (index, completed) => {
+    const key = `${caseId}-${index}`;
+    setPendingSteps(pending => ({ ...pending, [key]: true }));
+    setAuditError(null);
+    try {
+      await updateStep(caseId, index, completed);
+      await refresh(true);
+    } catch {
+      setAuditError({ caseId, message: 'Could not save the investigation step. Try again.' });
+    } finally {
+      setPendingSteps(pending => {
+        const next = { ...pending };
+        delete next[key];
+        return next;
+      });
+    }
+  };
 
   const handleResolve = async (disposition, reason) => {
     if (!selected) return;
@@ -195,6 +223,7 @@ export default function Triage() {
                   <span>ID: {selected.id}</span>
                   <span>STATUS: <strong style={{ color: selected.status === 'RESOLVED' ? 'var(--green)' : 'var(--amber)' }}>{selected.status}</strong></span>
                   <span>HOST: {selected.agent} ({selected.ip})</span>
+                  <span>SOURCE: {selected.sourceLabel}</span>
                   <span>INGEST TIME: {selected.time}</span>
                   {selected.occurrenceCount > 1 && (
                     <span style={{ color: 'var(--blue)' }}>AGGREGATED: {selected.occurrenceCount}x</span>
@@ -415,9 +444,11 @@ export default function Triage() {
               {/* Section 5: Investigation Steps */}
               <div className="result-section">
                 <h3 style={{ margin: '0 0 16px 0' }}>Investigation Steps</h3>
+                {auditError?.caseId === caseId && <p role="alert">{auditError.message}</p>}
                 <div style={{ border: '1px solid var(--border)', borderRadius: 2 }}>
                   {selected.steps.map((s, i) => {
-                    const completed = !!doneSteps[i];
+                    const verification = selected.stepsState[i];
+                    const completed = !!verification;
                     return (
                       <div
                         key={i}
@@ -432,8 +463,10 @@ export default function Triage() {
                       >
                         <input
                           type="checkbox"
+                          aria-label={s}
                           checked={completed}
-                          onChange={() => setDoneSteps(d => ({ ...d, [i]: !d[i] }))}
+                          disabled={!!pendingSteps[`${caseId}-${i}`]}
+                          onChange={event => handleStep(i, event.target.checked)}
                           style={{ marginTop: 3 }}
                         />
                         <div style={{ flex: 1 }}>
@@ -442,7 +475,7 @@ export default function Triage() {
                           </div>
                           {completed && (
                             <div className="mono" style={{ fontSize: 10, color: 'var(--green)', marginTop: 4 }}>
-                              Step verified by {analystName}
+                              Step verified{verification.by && ` by ${verification.by}`}{verification.at && ` · ${formatTime(verification.at)}`}
                             </div>
                           )}
                         </div>
@@ -459,12 +492,14 @@ export default function Triage() {
                   <tbody>
                     <tr>
                       <td style={{ width: '180px' }}>{selected.time}</td>
-                      <td>Alert ingested by Wazuh Collector & classified by Random Forest ({selected.severity})</td>
+                      <td>{selected.ingestionEvent}</td>
                     </tr>
-                    <tr>
-                      <td>{openedAt}</td>
-                      <td>Alert opened in SOC Console by {analystName}</td>
-                    </tr>
+                    {selected.openedAt && (
+                      <tr>
+                        <td>{selected.openedAt}</td>
+                        <td>First opened in SOC Console{selected.openedBy && ` by ${selected.openedBy}`}</td>
+                      </tr>
+                    )}
                     {String(selected.status).toUpperCase() === 'RESOLVED' && (
                       <tr style={{ background: 'rgba(34, 197, 94, 0.05)' }}>
                         <td style={{ color: 'var(--green)' }}>{selected.closedAt || 'RESOLVED'}</td>

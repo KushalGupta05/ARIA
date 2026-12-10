@@ -9,25 +9,11 @@ from pathlib import Path
 # The collector, consumer and API share their SQLite schema.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from frontend_db_setup import DB_PATH as FRONTEND_DB_PATH, QUEUE_DB_PATH as DB_PATH, init_db as init_console_db
-
-from dotenv import load_dotenv
+from triage_policy import load_settings, recommend
 
 from src.config.logging_config import setup_logger
-from src.embeddings.embedder import DocumentEmbedder
-from src.llm import OllamaClient, GeminiClient
-from src.retrieval.query_generator import QueryGenerator
-from src.retrieval.retrieval_planner import RetrievalPlanner
-from src.retrieval.retriever import Retriever
-from src.retrieval.deduplicator import DocumentDeduplicator
-from src.retrieval.single_reranker import DocumentReranker
-from src.vector_store.chroma_store import ChromaStore
-from src.prompting.context_builder import ContextBuilder
-from src.prompting.prompt_builder import PromptBuilder
-from src.response_validator import ResponseValidator
 
 logger = setup_logger()
-# Load .env relative to script location
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 ANTI_HALLUCINATION_PROMPT = """You are the ARIA Tier-1 Cybersecurity Analyst analyzing TON_IoT telemetry and host context.
 STRICT RULES:
@@ -155,6 +141,20 @@ def calculate_risk_score(feature_snapshot: dict, host_context: dict = None, pred
     return min(score, 100)
 
 def init_rag_components(system_instruction: str = ANTI_HALLUCINATION_PROMPT):
+    from dotenv import load_dotenv
+    from src.embeddings.embedder import DocumentEmbedder
+    from src.llm import OllamaClient, GeminiClient
+    from src.retrieval.query_generator import QueryGenerator
+    from src.retrieval.retrieval_planner import RetrievalPlanner
+    from src.retrieval.retriever import Retriever
+    from src.retrieval.deduplicator import DocumentDeduplicator
+    from src.retrieval.single_reranker import DocumentReranker
+    from src.vector_store.chroma_store import ChromaStore
+    from src.prompting.context_builder import ContextBuilder
+    from src.prompting.prompt_builder import PromptBuilder
+    from src.response_validator import ResponseValidator
+
+    load_dotenv(Path(__file__).with_name(".env"))
     logger.info("Initializing RAG components...")
     planner = RetrievalPlanner(top_k_per_source=5)
 
@@ -358,6 +358,8 @@ def process_single_alert(alert_row, components):
     if isinstance(context, list):
         context = {"documents": context}
     context["computed_risk_score"] = risk_score
+    action = recommend(risk_score, load_settings())["action"]
+    context["escalation_recommendation"] = action
 
     # 6. BUILD PROMPT WITH HOST CONTEXT
     alert_meta = {
@@ -392,19 +394,21 @@ def process_single_alert(alert_row, components):
         context=context,
     )
 
-    # Force the risk score into the final JSON string in case the LLM ignored it
-    try:
-        data = json.loads(response.strip().strip("```json").strip("```").strip())
-        data["risk_score"] = risk_score
-        if "iocs_extracted" in data and isinstance(data["iocs_extracted"], dict):
-            data["iocs_extracted"]["occurrence_count"] = occurrence_count
-            if feature_snapshot:
-                data["iocs_extracted"]["feature_snapshot"] = feature_snapshot
-        data["host_context"] = host_context
-        data["feature_snapshot"] = feature_snapshot
-        response = json.dumps(data, indent=2)
-    except Exception:
-        pass
+    # Persist the policy decision even when the model suggests a different action.
+    # A malformed response goes through the worker's existing retry/fallback path.
+    body = response.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise ValueError("Expected an investigation report as a JSON object")
+    data["risk_score"] = risk_score
+    data["triage_action"] = action
+    if isinstance(data.get("iocs_extracted"), dict):
+        data["iocs_extracted"]["occurrence_count"] = occurrence_count
+        if feature_snapshot:
+            data["iocs_extracted"]["feature_snapshot"] = feature_snapshot
+    data["host_context"] = host_context
+    data["feature_snapshot"] = feature_snapshot
+    response = json.dumps(data, indent=2)
 
     has_warnings = 1 if validation_result.has_warnings else 0
     return user_query, response, has_warnings
@@ -488,7 +492,7 @@ def synthesize_deterministic_fallback(alert_row, error_reason="Upstream LLM unav
 
     tech_ids = [t.split("—")[0].strip() for t in mitre_techs]
 
-    triage_action = "Escalate to Tier-2 / Threat Containment" if risk_score >= 80 else ("Tier-1 Investigation / Monitor Host" if risk_score >= 55 else "Monitor Host Activity")
+    triage_action = recommend(risk_score, load_settings())["action"]
 
     fallback_report = {
         "triage_action": triage_action,

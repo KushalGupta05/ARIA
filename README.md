@@ -32,10 +32,14 @@ python ML_Model/demo.py
 Open the welcome screen and select **Open analyst console**. The API reference is available on the same server. [Local console](http://127.0.0.1:8000) · [API reference](http://127.0.0.1:8000/docs)
 
 1. Select **Alerts** to open the newest case, **ARIA-4**. Compare the build worker's process ID and working set with the raw telemetry.
-2. Select **Resolve Alert**, choose **Benign** and add a reason. The decision survives a page refresh and an application restart.
+2. Check an investigation step, then refresh. The case retains the reviewer and verification time. Select **Resolve Alert**, choose **Benign** and add a reason.
 3. Open **Dashboard → Resolved History** to find the case. Open **Analytics** to see the updated counts.
 
 Stop the server with Ctrl+C. Demo state lives in `var/demo/`. To start another casebook, run `python ML_Model/demo.py --state-dir var/second-demo`. The demo binds to loopback and is intended for a single analyst on their own machine.
+
+**Settings** controls the recommended action for each score. For example, ARIA-4 scores 83. It recommends escalation with the default threshold of 80. Setting Monitor to 90 and Escalate to 95 changes the recommendation to **Low priority** in the case and its printed report. The original analysis and the analyst’s disposition remain available in the case record.
+
+**Threat Intel** counts an alert once per explicitly mapped technique. A separate reference count shows how many alerts retrieved a document mentioning that technique. The observed-only filter uses explicit mappings.
 
 ## How an alert reaches the analyst
 

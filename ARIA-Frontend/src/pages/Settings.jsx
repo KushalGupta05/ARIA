@@ -112,12 +112,13 @@ export default function Settings() {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  <label htmlFor="escalate-threshold" style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
                     Escalate Threshold (Score 0-100)
                   </label>
                   <input
                     type="number"
-                    min="1"
+                    id="escalate-threshold"
+                    min={Number(config.monitor_threshold) + 1}
                     max="100"
                     value={config.escalate_threshold}
                     onChange={e => handleChange('escalate_threshold', e.target.value)}
@@ -130,13 +131,14 @@ export default function Settings() {
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  <label htmlFor="monitor-threshold" style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
                     Monitor Threshold (Score 0-100)
                   </label>
                   <input
                     type="number"
-                    min="1"
-                    max="100"
+                    id="monitor-threshold"
+                    min="0"
+                    max={Number(config.escalate_threshold) - 1}
                     value={config.monitor_threshold}
                     onChange={e => handleChange('monitor_threshold', e.target.value)}
                     style={{ width: '100%', padding: '8px 12px', background: 'var(--bg)', border: '1px solid var(--border)', color: 'white', borderRadius: 2 }}
@@ -187,18 +189,19 @@ export default function Settings() {
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                <label htmlFor="analyst-name" style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
                   Active Analyst Handle
                 </label>
                 <input
                   type="text"
+                  id="analyst-name"
                   value={config.analyst_name}
                   onChange={e => handleChange('analyst_name', e.target.value)}
                   style={{ width: '100%', maxWidth: 300, padding: '8px 12px', background: 'var(--bg)', border: '1px solid var(--border)', color: 'white', borderRadius: 2 }}
                   required
                 />
                 <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginTop: 4 }}>
-                  Used as the default <span className="mono">closed_by</span> signature for alert disposition and resolution audits.
+                  Recorded when you first open a case, verify an investigation step or close an alert.
                 </span>
               </div>
             </div>

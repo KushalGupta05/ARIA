@@ -16,29 +16,29 @@ function cleanDescription(text = '') {
 export default function ThreatIntel() {
   const [query, setQuery] = useState('');
   const [techniques, setTechniques] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
+  const [counts, setCounts] = useState({ catalog: 0, observed: 0, alerts: 0 });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const [filterObservedOnly, setFilterObservedOnly] = useState(false);
   const nav = useNavigate();
 
-  const searchIntel = async (q = '') => {
-    setLoading(true);
-    try {
-      const res = await fetchThreatIntel(q);
-      setTechniques(res.techniques || []);
-      setTotalCount(res.total || 0);
-    } catch (err) {
-      console.error('Failed to fetch threat intel:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(false);
     const timer = setTimeout(() => {
-      searchIntel(query);
+      fetchThreatIntel(query).then(res => {
+        if (!active) return;
+        setTechniques(res.techniques);
+        setCounts({ catalog: res.catalog_total, observed: res.observed_techniques, alerts: res.mapped_alerts });
+      }).catch(() => {
+        if (active) {
+          setError(true);
+          setTechniques([]);
+        }
+      }).finally(() => { if (active) setLoading(false); });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => { active = false; clearTimeout(timer); };
   }, [query]);
 
   const displayedTechniques = filterObservedOnly
@@ -58,24 +58,24 @@ export default function ThreatIntel() {
       <div className="kpi-strip">
         <div className="kpi-item">
           <span className="kpi-label">Total ATT&CK Techniques</span>
-          <span className="kpi-val">{totalCount || 697}</span>
+          <span className="kpi-val">{error || loading ? '—' : counts.catalog}</span>
         </div>
         <div className="kpi-item">
-          <span className="kpi-label">Active Techniques Observed</span>
+          <span className="kpi-label">Techniques Mapped to Alerts</span>
           <span className="kpi-val" style={{ color: 'var(--amber)' }}>
-            {techniques.filter(t => t.observed_count > 0).length}
+            {error || loading ? '—' : counts.observed}
           </span>
         </div>
         <div className="kpi-item">
-          <span className="kpi-label">Total Correlated Alerts</span>
+          <span className="kpi-label">Alerts with Technique Mappings</span>
           <span className="kpi-val">
-            {techniques.reduce((sum, t) => sum + (t.observed_count || 0), 0)}
+            {error || loading ? '—' : counts.alerts}
           </span>
         </div>
         <div className="kpi-item">
           <span className="kpi-label">Knowledge Base Status</span>
           <span className="kpi-val" style={{ color: 'var(--green)', fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <ShieldCheck size={14} /> Synchronized
+            <ShieldCheck size={14} /> {loading ? 'Loading' : error ? 'Unavailable' : counts.catalog ? 'Loaded' : 'Empty'}
           </span>
         </div>
       </div>
@@ -139,7 +139,7 @@ export default function ThreatIntel() {
               ) : displayedTechniques.length === 0 ? (
                 <tr>
                   <td colSpan="6" style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)' }}>
-                    No matching MITRE techniques found for query "{query}".
+                    {error ? 'Could not load the technique catalog.' : `No matching MITRE techniques found for query "${query}".`}
                   </td>
                 </tr>
               ) : (
@@ -175,6 +175,11 @@ export default function ThreatIntel() {
                           </button>
                         ) : (
                           <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>0 local alerts</span>
+                        )}
+                        {tech.referenced_count > 0 && (
+                          <div style={{ color: 'var(--text-secondary)', fontSize: 11, marginTop: 4 }}>
+                            Referenced in {tech.referenced_count} alert{tech.referenced_count === 1 ? '' : 's'}
+                          </div>
                         )}
                       </td>
                       <td>

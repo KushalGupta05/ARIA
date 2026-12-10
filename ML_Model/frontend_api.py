@@ -9,11 +9,14 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from threading import Lock
+from collections import Counter
 
 from frontend_db_setup import CONFIG_PATH, DB_PATH, QUEUE_DB_PATH, PROJECT_ROOT, init_db
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from triage_policy import DEFAULT_CONFIG, case_score, load_settings, recommend, validate_thresholds
 import uvicorn
 
 @asynccontextmanager
@@ -45,12 +48,7 @@ MITRE_JSON_PATH = Path(os.environ.get(
     "ARIA_MITRE_JSON", Path(__file__).resolve().parent / "RAG_Pipeline" / "data" / "raw" / "parsed_mitre_data.json"
 ))
 
-DEFAULT_CONFIG = {
-    "escalate_threshold": 80,
-    "monitor_threshold": 55,
-    "cooldown_seconds": 120,
-    "analyst_name": "Analyst"
-}
+_SETTINGS_LOCK = Lock()
 
 # Cache for MITRE data in memory
 _CACHED_MITRE_DATA = None
@@ -88,32 +86,28 @@ class StepsUpdate(BaseModel):
     steps: Dict[str, Any]
 
 class OpenedUpdate(BaseModel):
-    by: str = "Analyst"
+    by: Optional[str] = None
+
+    def analyst(self):
+        return (self.by or load_settings(CONFIG_PATH).get("analyst_name") or "Analyst").strip() or "Analyst"
+
+class StepUpdate(OpenedUpdate):
+    completed: bool
 
 class SettingsPayload(BaseModel):
-    escalate_threshold: Optional[int] = 80
-    monitor_threshold: Optional[int] = 55
-    cooldown_seconds: Optional[int] = 120
-    analyst_name: Optional[str] = "Analyst"
-
-def _load_settings() -> dict:
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                res = dict(DEFAULT_CONFIG)
-                res.update(data)
-                return res
-        except Exception as e:
-            print(f"[frontend_api] Error reading config: {e}")
-    return dict(DEFAULT_CONFIG)
+    escalate_threshold: int = Field(default=DEFAULT_CONFIG["escalate_threshold"], ge=0, le=100, strict=True)
+    monitor_threshold: int = Field(default=DEFAULT_CONFIG["monitor_threshold"], ge=0, le=100, strict=True)
+    cooldown_seconds: int = DEFAULT_CONFIG["cooldown_seconds"]
+    analyst_name: str = DEFAULT_CONFIG["analyst_name"]
 
 def _save_settings(settings: dict) -> dict:
-    merged = _load_settings()
-    merged.update(settings)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_PATH.parent, delete=False) as f:
-        json.dump(merged, f, indent=2)
-    os.replace(f.name, CONFIG_PATH)
+    with _SETTINGS_LOCK:
+        merged = load_settings(CONFIG_PATH)
+        merged.update(settings)
+        validate_thresholds(merged)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CONFIG_PATH.parent, delete=False) as f:
+            json.dump(merged, f, indent=2)
+        os.replace(f.name, CONFIG_PATH)
     return merged
 
 def _load_mitre_data():
@@ -162,14 +156,58 @@ def _load_mitre_data():
         print(f"[frontend_api] Error loading MITRE data: {e}")
         return []
 
-def parse_rag_analysis(row):
+TECHNIQUE_ID = re.compile(r"\bT\d{4}(?:\.\d{3})?\b", re.IGNORECASE)
+
+
+def technique_ids(values):
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, list):
+        return set()
+    return {tid.upper() for value in values if isinstance(value, str)
+            for tid in TECHNIQUE_ID.findall(value)}
+
+
+def mapped_technique_ids(analysis):
+    validation = analysis.get("mitre_validation")
+    validation = validation if isinstance(validation, dict) else {}
+    mappings = analysis.get("mitre_techniques") or validation.get("alert_associated")
+    return technique_ids(mappings)
+
+
+def referenced_technique_ids(analysis):
+    validation = analysis.get("mitre_validation")
+    validation = validation if isinstance(validation, dict) else {}
+    ids = technique_ids(validation.get("additional_techniques_from_retrieved_knowledge"))
+    references = analysis.get("rag_threat_intel_context")
+    for ref in references if isinstance(references, list) else []:
+        if isinstance(ref, dict) and ref.get("source") != "DETERMINISTIC_FALLBACK":
+            ids.update(technique_ids([ref.get("source"), ref.get("description"), ref.get("content")]))
+    return ids
+
+
+def read_analysis(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        body = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return None
+
+
+def parse_rag_analysis(row, settings):
     """Parses rag_analysis and extracts self-contained host_context and feature_snapshot."""
     d = dict(row)
-    if 'rag_analysis' in d and d['rag_analysis']:
-        try:
-            d['rag_analysis'] = json.loads(d['rag_analysis'])
-        except (json.JSONDecodeError, TypeError):
-            pass
+    analysis = read_analysis(d.get("rag_analysis"))
+    if analysis is not None:
+        d["rag_analysis"] = analysis
+    else:
+        analysis = {}
 
     # 1. Parse direct host_context column on soc_alerts first (self-contained)
     if 'host_context' in d and d['host_context']:
@@ -199,6 +237,9 @@ def parse_rag_analysis(row):
             d['feature_snapshot'] = d['rag_analysis']['feature_snapshot']
 
     d['occurrence_count'] = int(d.get('occurrence_count') or 1)
+    score = case_score(analysis, d.get("severity"))
+    d["recommendation"] = {"score": score, **recommend(score, settings)}
+    d["mapped_technique_ids"] = sorted(mapped_technique_ids(analysis))
     return d
 
 def _enrich_alerts_with_queue(alerts_list: List[dict]):
@@ -280,7 +321,8 @@ def get_alerts(aggregate: bool = Query(False, description="Group identical alert
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM soc_alerts ORDER BY timestamp DESC")
-        raw_alerts = [parse_rag_analysis(row) for row in cursor.fetchall()]
+        settings = load_settings(CONFIG_PATH)
+        raw_alerts = [parse_rag_analysis(row, settings) for row in cursor.fetchall()]
         conn.close()
 
         raw_alerts = _enrich_alerts_with_queue(raw_alerts)
@@ -290,8 +332,8 @@ def get_alerts(aggregate: bool = Query(False, description="Group identical alert
 
         aggregated = {}
         for alert in raw_alerts:
-            rag = alert.get("rag_analysis", {}) or {}
-            risk = rag.get("risk_score", "UNKNOWN")
+            rag = alert["rag_analysis"]
+            risk = rag.get("risk_score", "UNKNOWN") if isinstance(rag, dict) else "UNKNOWN"
             sig = f"{alert['agent_ip']}_{alert['ml_reasoning']}_{risk}_{alert['status']}"
 
             if sig not in aggregated:
@@ -326,7 +368,7 @@ def get_alert(alert_id: int):
         if row is None:
             raise HTTPException(status_code=404, detail="Alert not found")
 
-        alert_dict = parse_rag_analysis(row)
+        alert_dict = parse_rag_analysis(row, load_settings(CONFIG_PATH))
         return _enrich_alerts_with_queue([alert_dict])[0]
     except sqlite3.Error as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
@@ -434,18 +476,39 @@ def update_steps(alert_id: int, payload: StepsUpdate):
 def mark_opened(alert_id: int, payload: OpenedUpdate):
     """Records first analyst view (audit trail)."""
     try:
-        conn = get_db_connection()
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        result = conn.execute(f"""UPDATE soc_alerts SET opened_at=COALESCE(opened_at, :now),
-                                opened_by=COALESCE(opened_by, :who) WHERE id=({CASE_LOOKUP})""",
-                              {"now": now, "who": payload.by, "case_id": alert_id})
-        conn.commit()
-        conn.close()
-        if result.rowcount == 0:
+        with closing(get_db_connection()) as conn, conn:
+            row = conn.execute(f"""UPDATE soc_alerts SET opened_at=COALESCE(opened_at, :now),
+                               opened_by=COALESCE(opened_by, :who) WHERE id=({CASE_LOOKUP})
+                               RETURNING id, opened_at, opened_by""",
+                               {"now": datetime.now(timezone.utc).isoformat(),
+                                "who": payload.analyst(), "case_id": alert_id}).fetchone()
+        if row is None:
             raise HTTPException(status_code=404, detail="Alert not found")
-        return {"id": alert_id}
+        return dict(row)
     except sqlite3.Error as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+
+
+@app.put("/api/alerts/{alert_id}/steps/{step_index}")
+def update_step(alert_id: int, step_index: int, payload: StepUpdate):
+    """Change one step, retaining other reviewers' work and the original verification time."""
+    if step_index < 0:
+        raise HTTPException(status_code=422, detail="Step index must be nonnegative")
+    with closing(get_db_connection()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(f"SELECT id, steps_state FROM soc_alerts WHERE id=({CASE_LOOKUP})",
+                           {"case_id": alert_id}).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        steps = json.loads(row["steps_state"] or "{}")
+        key = str(step_index)
+        if payload.completed:
+            if not steps.get(key):
+                steps[key] = {"by": payload.analyst(), "at": datetime.now(timezone.utc).isoformat()}
+        else:
+            steps.pop(key, None)
+        conn.execute("UPDATE soc_alerts SET steps_state=? WHERE id=?", (json.dumps(steps), row["id"]))
+    return {"id": row["id"], "steps": steps}
 
 @app.get("/api/analytics")
 def get_analytics():
@@ -563,22 +626,17 @@ def get_threat_intel(q: Optional[str] = Query(None, description="Search query fo
         rows = cur.execute("SELECT rag_analysis FROM soc_alerts").fetchall()
         conn.close()
 
-        tech_counts = {}
+        observed_counts = Counter()
+        reference_counts = Counter()
+        catalog_ids = {technique["id"] for technique in mitre_list}
+        mapped_alerts = 0
         for r in rows:
-            if not r[0]:
-                continue
-            try:
-                data = json.loads(r[0])
-                observed = set()
-                for technique in data.get("mitre_techniques", []) or []:
-                    observed.update(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", str(technique)))
-                for reference in data.get("rag_threat_intel_context", []) or []:
-                    details = f"{reference.get('description', '')} {reference.get('source', '')}"
-                    observed.update(re.findall(r"\bT\d{4}(?:\.\d{3})?\b", details))
-                for tid in observed:
-                    tech_counts[tid] = tech_counts.get(tid, 0) + 1
-            except Exception:
-                pass
+            data = read_analysis(r[0]) or {}
+            mapped = mapped_technique_ids(data)
+            observed_counts.update(mapped)
+            reference_counts.update(referenced_technique_ids(data))
+            if mapped & catalog_ids:
+                mapped_alerts += 1
 
         q_lower = q.lower().strip() if q else ""
         results = []
@@ -588,7 +646,6 @@ def get_threat_intel(q: Optional[str] = Query(None, description="Search query fo
             desc = t["description"]
             tactics = t.get("tactics", [])
             platforms = t.get("platforms", [])
-            obs = tech_counts.get(tid, 0)
 
             if not q_lower or (
                 q_lower in tid.lower() or
@@ -602,12 +659,16 @@ def get_threat_intel(q: Optional[str] = Query(None, description="Search query fo
                     "tactics": tactics,
                     "platforms": platforms,
                     "description": desc,
-                    "observed_count": obs
+                    "observed_count": observed_counts[tid],
+                    "referenced_count": reference_counts[tid],
                 })
 
-        results.sort(key=lambda x: (-x["observed_count"], x["id"]))
+        results.sort(key=lambda x: (-x["observed_count"], -x["referenced_count"], x["id"]))
         return {
             "total": len(results),
+            "catalog_total": len(catalog_ids),
+            "observed_techniques": len(catalog_ids.intersection(observed_counts)),
+            "mapped_alerts": mapped_alerts,
             "query": q or "",
             "techniques": results[:100]
         }
@@ -617,7 +678,7 @@ def get_threat_intel(q: Optional[str] = Query(None, description="Search query fo
 @app.get("/api/settings")
 def get_settings():
     """Reads current system configuration from aria_config.json."""
-    return _load_settings()
+    return load_settings(CONFIG_PATH)
 
 @app.post("/api/settings")
 def update_settings(payload: SettingsPayload):
@@ -625,6 +686,8 @@ def update_settings(payload: SettingsPayload):
     try:
         saved = _save_settings(payload.model_dump(exclude_unset=True))
         return {"status": "ok", "settings": saved}
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save settings: {str(e)}")
 
