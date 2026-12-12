@@ -30,7 +30,7 @@ python RAG_KnowledgeBase/MITRE_enterprise-attack/parse_attack.py -i "path/to/ent
 3. Run `uv run --locked python aria_rag_consumer.py --once` to process one pending alert. Omit `--once` for the continuous worker.
 4. Start the analyst API from the repository root with `python ML_Model/frontend_api.py`. The API serves the built console and reads cases produced by the worker.
 
-Selecting `LLM_PROVIDER=gemini` and supplying a Gemini key and enabled model sends the prompt, host details and retrieved references to that provider. The default Ollama configuration sends generation requests to the local service. [Example provider settings](.env.example)
+Selecting `LLM_PROVIDER=gemini` and supplying a Gemini key and enabled model sends the prompt, host details and retrieved references to that provider. The default Ollama configuration sends generation requests to the local service. [Example provider settings](.env.example) · [Model licenses and provider terms](../../THIRD_PARTY_NOTICES.md#optional-model-downloads-and-services)
 
 The pipeline proposes investigative associations. A high thread count or an external socket can have an ordinary operational explanation. If generation fails twice, the worker can save a rule-based fallback. Both generation paths apply the monitor and escalation thresholds saved in the active state directory. The analyst owns the disposition.
 

@@ -2,6 +2,8 @@
 
 Use the root README to create a Python environment and build the React console. For frontend changes, run `python ML_Model/demo.py` in one terminal and `npm run dev --prefix ARIA-Frontend` in a second. Vite proxies `/api` to the local API on port 8000. [Project quickstart](README.md#try-the-console)
 
+ARIA accepts original contributions under the MIT License. For third-party material, confirm its license permits redistribution, identify its source and retain the required notices. [Project license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
 ## Run the repository checks
 
 From the repository root and with the virtual environment active, run

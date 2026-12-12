@@ -3,6 +3,7 @@ name = "rag-pipeline"
 version = "0.1.0"
 description = "Retrieval, reranking and investigation summaries for the ARIA analyst console."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
     "numpy>=2.0",

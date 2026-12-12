@@ -2,6 +2,9 @@ cff-version: 1.2.0
 message: "Please cite this repository if you use ARIA in your work."
 title: "ARIA: Automated Retrieval and Investigation Agent for Host Telemetry and SOC Triage"
 type: software
+license: MIT
+version: "0.1.0"
+date-released: 2026-12-12
 authors:
   - given-names: Kushal
     family-names: Gupta

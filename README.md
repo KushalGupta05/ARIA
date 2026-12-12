@@ -78,3 +78,9 @@ The included training recipe achieved **0.9864 macro F1 on 4,223 held-out TON_Io
 ## Authors
 
 Kushal Gupta and Krish Choudhari developed ARIA as a B.Tech. Information Technology project. This edition brings together the project workspace, including work from the original console and retrieval repositories. [Console repository](https://github.com/Krish8321/ARIA-Frontend) · [Retrieval repository](https://github.com/Krish8321/RAG-pipeline-src-code) · [Citation metadata](CITATION.cff)
+
+## License
+
+ARIA’s original source code, documentation and synthetic examples are available under the MIT License. You can use, modify and redistribute them, including commercially, while retaining the copyright and license notice. [MIT License](LICENSE)
+
+Third-party software, fonts, ATT&CK material, models and datasets have their own terms. The source release includes the classifier training recipe and a runnable synthetic demo. Obtain research data and model weights from their publishers when running the live pipeline. [Third-party notices and dataset citations](THIRD_PARTY_NOTICES.md)

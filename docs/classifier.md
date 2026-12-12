@@ -4,7 +4,7 @@ ARIA's feed consumes 15 Windows counters in a fixed order. Training and inferenc
 
 ## Reproduce the benchmark
 
-Obtain `Train_Test_Windows_10.csv` from UNSW's TON_IoT train/test operating-system datasets. The measured file had 21,104 rows and SHA-256 `85f0827697ef5b0faf76a8b41371e95fd5e6ea3950d19ea35a9d7f35042703a8`. [UNSW TON_IoT datasets](https://research.unsw.edu.au/projects/toniot-datasets)
+Obtain `Train_Test_Windows_10.csv` from UNSW's TON_IoT train/test operating-system datasets. The measured file had 21,104 rows and SHA-256 `85f0827697ef5b0faf76a8b41371e95fd5e6ea3950d19ea35a9d7f35042703a8`. UNSW grants academic research use, requests citations to eight publications and directs commercial users to the dataset author. [UNSW dataset and terms](https://research.unsw.edu.au/projects/toniot-datasets) · [Dataset citations](../THIRD_PARTY_NOTICES.md#ton_iot-training-data)
 
 From the repository root, with the Python environment active, supply the path to your copy of the CSV.
 
