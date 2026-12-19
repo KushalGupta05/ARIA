@@ -1,0 +1,35 @@
+# Optional private index. Only mount a trusted, quiescent Chroma snapshot.
+services:
+  console:
+    environment:
+      ARIA_MITRE_JSON: /catalog/parsed_mitre_data.json
+    volumes:
+      - type: bind
+        source: ${ARIA_KNOWLEDGE_DIR:?Point ARIA_KNOWLEDGE_DIR at your RAG data directory}/raw/parsed_mitre_data.json
+        target: /catalog/parsed_mitre_data.json
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    volumes:
+      - type: bind
+        source: ${ARIA_KNOWLEDGE_DIR}/chroma_db
+        target: /snapshot
+        read_only: true
+        bind:
+          create_host_path: false
+      - private_index:/app/ML_Model/RAG_Pipeline/data/chroma_db
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -e data/chroma_db/.copied ]; then
+          test -s /snapshot/chroma.sqlite3
+          cp -R /snapshot/. data/chroma_db/
+          touch data/chroma_db/.copied
+        fi
+        exec python aria_rag_consumer.py
+
+volumes:
+  private_index:
+    name: ${COMPOSE_PROJECT_NAME}_private_index_${ARIA_INDEX_VERSION:-1}

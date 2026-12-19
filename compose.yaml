@@ -1,0 +1,16 @@
+name: aria-demo
+services:
+  console:
+    image: ${ARIA_NAMESPACE:-kushalgupta05}/aria-console:${ARIA_TAG:-0.1.2}
+    build:
+      context: .
+      target: console
+    ports:
+      - "127.0.0.1:${ARIA_PORT:-8000}:8000"
+    volumes:
+      - demo:/state
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  demo:

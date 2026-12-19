@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import ollama
 
 from src.config.logging_config import setup_logger
@@ -20,6 +22,8 @@ class OllamaClient:
 
         self.model = model
         self.host = host
+        context_length = os.getenv("ARIA_OLLAMA_NUM_CTX")
+        self.options = {"num_ctx": int(context_length)} if context_length else None
 
         self.client = ollama.Client(
             host=self.host
@@ -59,6 +63,7 @@ class OllamaClient:
             response = self.client.generate(
                 model=self.model,
                 prompt=prompt,
+                options=self.options,
             )
 
             generated_response = response["response"]

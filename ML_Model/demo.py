@@ -58,6 +58,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=ROOT / "var" / "demo")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--seed-only", action="store_true")
     args = parser.parse_args()
     os.environ["ARIA_STATE_DIR"] = str(args.state_dir.resolve())
@@ -71,7 +72,7 @@ def main():
         from frontend_api import app
 
         print(f"Open http://127.0.0.1:{args.port} in your browser.", flush=True)
-        uvicorn.run(app, host="127.0.0.1", port=args.port)
+        uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

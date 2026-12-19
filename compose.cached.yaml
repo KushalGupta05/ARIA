@@ -1,0 +1,18 @@
+# Reuse only the two BGE snapshots on a Docker Desktop host, offline.
+services:
+  worker:
+    environment:
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - type: bind
+        source: ${ARIA_HF_CACHE:-${USERPROFILE}/.cache/huggingface/hub}/models--BAAI--bge-base-en-v1.5
+        target: /models/models--BAAI--bge-base-en-v1.5
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ARIA_HF_CACHE:-${USERPROFILE}/.cache/huggingface/hub}/models--BAAI--bge-reranker-base
+        target: /models/models--BAAI--bge-reranker-base
+        read_only: true
+        bind:
+          create_host_path: false

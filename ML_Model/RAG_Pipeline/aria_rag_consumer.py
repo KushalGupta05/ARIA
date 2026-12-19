@@ -165,7 +165,7 @@ def init_rag_components(system_instruction: str = ANTI_HALLUCINATION_PROMPT):
         llm_client = GeminiClient(model=model_name, system_instruction=system_instruction)
     else:
         model_name = os.getenv("OLLAMA_MODEL", "qwen3:8b")
-        llm_client = OllamaClient(model=model_name)
+        llm_client = OllamaClient(model=model_name, host=os.getenv("OLLAMA_HOST", "http://localhost:11434"))
 
     query_generator = QueryGenerator(llm_client=llm_client)
     embedder = DocumentEmbedder()

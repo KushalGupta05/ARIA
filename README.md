@@ -6,13 +6,89 @@
 
 ARIA helps a security analyst decide what to do with a Windows host alert. It brings the triggering counters, running processes, network connections and supporting references into one case. The analyst can inspect the evidence, escalate the case or record why it was closed.
 
+[Try the Docker demo](#try-the-console) · [Run the full live setup](#run-the-full-live-setup) · [Docker Hub images](#docker-hub-images) · [Run from source](#run-from-source)
+
 ![ARIA investigation screen showing a synthetic build-worker case, its thread count, running processes, and analyst actions](docs/images/triage.png)
 
 *In this synthetic case, a build worker reached 1,480 threads during a release. The open question is whether the scheduled job explains the spike.*
 
 ## Try the console
 
-The demo includes four authored cases, a small technique catalog and a local SQLite database. It runs on Windows, macOS or Linux with Python 3.12 or 3.14 and Node.js 22.12+ or 24. Wazuh, model downloads and API keys are optional research dependencies.
+The demo has four synthetic cases with prewritten investigations. You only need Docker running in Linux container mode. No repository checkout, Wazuh installation, model download or API key is required.
+
+```sh
+docker run --rm -p 127.0.0.1:8000:8000 -v aria-demo:/state kushalgupta05/aria-console:0.1.2
+```
+
+Open [the analyst console](http://127.0.0.1:8000), select **Open analyst console**, then [review a demo alert](#review-a-demo-alert). Press Ctrl+C to stop. The `aria-demo` volume keeps your changes between runs.
+
+If you already cloned the repository, you can use [Compose](compose.yaml) instead. This starts the demo in the background with its own persistent volume.
+
+```sh
+docker compose up -d --no-build --wait
+```
+
+Stop the Compose demo with `docker compose down`. Stop either demo before starting the live setup on the same port.
+
+## Docker Hub images
+
+The Compose files pin version `0.1.2`. All three repositories also publish `latest`. The tested platform is Linux x86-64 on Docker Desktop for Windows.
+
+| Image on Docker Hub | Role | Used by |
+| --- | --- | --- |
+| [kushalgupta05/aria-console](https://hub.docker.com/r/kushalgupta05/aria-console) | Serves the React analyst console and FastAPI from one container | Demo and live |
+| [kushalgupta05/aria-classifier](https://hub.docker.com/r/kushalgupta05/aria-classifier) | Reads new Wazuh archive records and queues flagged windows using your trained Random Forest | Live |
+| [kushalgupta05/aria-worker](https://hub.docker.com/r/kushalgupta05/aria-worker) | Retrieves and reranks references, requests an investigation from Ollama and saves the case | Live |
+
+## Run the full live setup
+
+The [live Compose project](compose.live.yaml) runs the three ARIA services alongside an existing Wazuh single-node stack. It reads the Wazuh archive through a read-only mount. Live cases and demo cases use separate volumes. The console has no authentication, so keep port 8000 bound to loopback.
+
+### 1. Prepare the Windows endpoint
+
+Clone ARIA and run the following steps from the repository root in PowerShell.
+
+```powershell
+git clone https://github.com/KushalGupta05/ARIA.git
+cd ARIA
+```
+
+- **Wazuh** — Use Docker Desktop with Compose volume subpath support. The defaults are manager `single-node-wazuh.manager-1` and volume `single-node_wazuh_logs`. Enable `<logall_json>yes</logall_json>` in the manager's persistent configuration and restart the manager. Archiving retains all incoming events, so monitor disk use.
+- **Windows agent** — Keep the Wazuh agent running on the endpoint. [Configure it to read](docs/classifier.md#connect-an-existing-wazuh-lab) `C:\wazuh_telemetry\aria_metrics.json` in JSON format. The launcher starts the Windows collector when you pass `-Collect`.
+- **Classifier** — [Train the model](docs/classifier.md#reproduce-the-benchmark) to create `var/live/aria_rf_model.pkl`, or set `$env:ARIA_MODEL_FILE` to the absolute path of your own trusted model. The public images exclude the dataset and trained model.
+- **Ollama** — Start Ollama on the host. The commands below use `qwen3:4b-instruct`. You can also [run Ollama in Compose](docs/docker.md#optional-ollama-container).
+
+### 2. Start Wazuh and ARIA
+
+Replace the example path with your existing Wazuh Compose file. Omit `-WazuhCompose` if the manager is already running. Stop any standalone ARIA classifier and worker first.
+
+```powershell
+ollama pull qwen3:4b-instruct
+docker compose -f compose.live.yaml pull
+.\scripts\Start-Aria.ps1 -WazuhCompose 'C:\path\to\wazuh-docker\single-node\docker-compose.yml' -Collect
+```
+
+The [launcher](scripts/Start-Aria.ps1) starts Wazuh without recreating its containers, checks the archive and starts ARIA. The first worker startup downloads two BGE models and indexes two example references. For an existing private index and cached models, see [Reuse private models and references](docs/docker.md#reuse-private-models-and-references).
+
+If Wazuh, Ollama and the Windows collector are already running, you can start just the ARIA services with `docker compose -f compose.live.yaml up -d --no-build --wait`.
+
+### 3. Verify and stop
+
+In a second PowerShell window, run these checks from the ARIA directory.
+
+```powershell
+docker compose -f compose.live.yaml ps
+docker compose -f compose.live.yaml logs --tail 20 worker
+Invoke-RestMethod http://127.0.0.1:8000/api/health
+```
+
+Wait for `Listening for new anomalous alerts` in the worker logs, then open [the live console](http://127.0.0.1:8000). The classifier follows new records only. A healthy setup can show zero cases until a record is flagged. Review validation warnings before acting on generated reports.
+
+Press Ctrl+C in the collector terminal, then run `.\scripts\Stop-Aria.ps1` to stop ARIA. Wazuh, Ollama and the live data remain in place. See the [Docker guide](docs/docker.md) for custom volumes, model paths, offline setup and build instructions.
+
+## Run from source
+
+The source demo runs on Windows, macOS or Linux with Python 3.12 or 3.14 and Node.js 22.12+ or 24. It uses a small technique catalog and a local SQLite database.
 
 ```sh
 git clone https://github.com/KushalGupta05/ARIA.git
@@ -29,13 +105,13 @@ npm run build --prefix ARIA-Frontend
 python ML_Model/demo.py
 ```
 
-Open the welcome screen and select **Open analyst console**. The API reference is available on the same server. [Local console](http://127.0.0.1:8000) · [API reference](http://127.0.0.1:8000/docs)
+Open [the local console](http://127.0.0.1:8000) and select **Open analyst console**. The [API reference](http://127.0.0.1:8000/docs) runs on the same server. Stop the server with Ctrl+C. The source demo stores state in `var/demo/`. To start another casebook, run `python ML_Model/demo.py --state-dir var/second-demo`.
+
+## Review a demo alert
 
 1. Select **Alerts** to open the newest case, **ARIA-4**. Compare the build worker's process ID and working set with the raw telemetry.
 2. Check an investigation step, then refresh. The case retains the reviewer and verification time. Select **Resolve Alert**, choose **Benign** and add a reason.
 3. Open **Dashboard → Resolved History** to find the case. Open **Analytics** to see the updated counts.
-
-Stop the server with Ctrl+C. Demo state lives in `var/demo/`. To start another casebook, run `python ML_Model/demo.py --state-dir var/second-demo`. The demo binds to loopback and is intended for a single analyst on their own machine.
 
 **Settings** controls the recommended action for each score. For example, ARIA-4 scores 83. It recommends escalation with the default threshold of 80. Setting Monitor to 90 and Escalate to 95 changes the recommendation to **Low priority** in the case and its printed report. The original analysis and the analyst’s disposition remain available in the case record.
 

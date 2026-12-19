@@ -18,11 +18,13 @@ import sqlite3
 import numpy as np
 import joblib
 
+from pathlib import Path
+
 from frontend_db_setup import CONFIG_PATH, DB_PATH as FRONTEND_DB_PATH, QUEUE_DB_PATH as DB_PATH, STATE_DIR
 from queue_store import init_database
 from telemetry_schema import FEATURE_KEYS, NORMAL_CLASS
 
-MODEL_PATH = STATE_DIR / "aria_rf_model.pkl"
+MODEL_PATH = Path(os.environ.get("ARIA_MODEL_PATH", STATE_DIR / "aria_rf_model.pkl"))
 SAFE_DEFAULT = 0.0
 
 
@@ -42,18 +44,16 @@ def extract_features(data_dict: dict) -> np.ndarray:
                 vec[idx] = SAFE_DEFAULT
     return vec
 
-# ---------------------------------------------------------------------------
-# 4.  SQLite Queue — Database Setup
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# 5.  Main Loop — stream -> parse -> predict -> SQLite queue
-# ---------------------------------------------------------------------------
-DOCKER_CMD = [
-    "docker", "exec", "-i",
-    os.environ.get("ARIA_WAZUH_CONTAINER", "single-node-wazuh.manager-1"),
-    "tail", "-F", "-n", "0",
-    "/var/ossec/logs/archives/archives.json",
-]
+
+def stream_command() -> list[str]:
+    """Follow a read-only mount in Compose, or use the host Docker CLI."""
+    tail = ["tail", "-F", "-n", "0"]
+    archive = os.environ.get("ARIA_WAZUH_ARCHIVE")
+    if archive:
+        return [*tail, "--", archive]
+    container = os.environ.get("ARIA_WAZUH_CONTAINER", "single-node-wazuh.manager-1")
+    return ["docker", "exec", "-i", container, *tail, "/var/ossec/logs/archives/archives.json"]
+
 
 INSERT_SQL = """
     INSERT INTO raw_alerts_queue
@@ -97,13 +97,14 @@ def _top_pid_label(host_context_json: str) -> str:
     return "n/a"
 
 
-def _open_stream() -> subprocess.Popen:
+def _open_stream(command: list[str]) -> subprocess.Popen:
     # tail -F + -n 0: only new lines, survives log rotation inside the container
     return subprocess.Popen(
-        DOCKER_CMD,
+        command,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
     )
 
@@ -126,8 +127,9 @@ def main() -> None:
     try:
         # Auto-reconnect loop: survives `docker restart` of the Wazuh manager
         while True:
-            print(f"[ARIA] Starting log stream: {' '.join(DOCKER_CMD)}", flush=True)
-            proc = _open_stream()
+            command = stream_command()
+            print(f"[ARIA] Starting log stream: {' '.join(command)}", flush=True)
+            proc = _open_stream(command)
             for raw_line in proc.stdout:
                 raw_line = raw_line.strip()
                 if not raw_line:

@@ -1,0 +1,93 @@
+name: aria-live
+
+x-runtime: &runtime
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  console:
+    <<: *runtime
+    image: ${ARIA_NAMESPACE:-kushalgupta05}/aria-console:${ARIA_TAG:-0.1.2}
+    build:
+      context: .
+      target: console
+    command: ["python", "-m", "uvicorn", "frontend_api:app", "--app-dir", "ML_Model", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${ARIA_PORT:-8000}:8000"
+    volumes:
+      - live:/state
+
+  classifier:
+    <<: *runtime
+    image: ${ARIA_NAMESPACE:-kushalgupta05}/aria-classifier:${ARIA_TAG:-0.1.2}
+    build:
+      context: .
+      target: classifier
+    depends_on:
+      console:
+        condition: service_healthy
+    network_mode: none
+    group_add: ["${WAZUH_LOG_GID:-999}"]
+    environment:
+      ARIA_MODEL_PATH: /model/aria_rf_model.pkl
+      ARIA_WAZUH_ARCHIVE: /archives/archives.json
+    volumes:
+      - live:/state
+      - type: bind
+        source: ${ARIA_MODEL_FILE:-./var/live/aria_rf_model.pkl}
+        target: /model/aria_rf_model.pkl
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: wazuh_logs
+        target: /archives
+        read_only: true
+        volume:
+          subpath: archives
+          nocopy: true
+    healthcheck:
+      test: ["CMD", "test", "-r", "/archives/archives.json"]
+      interval: 10s
+      timeout: 5s
+
+  worker:
+    <<: *runtime
+    image: ${ARIA_NAMESPACE:-kushalgupta05}/aria-worker:${ARIA_TAG:-0.1.2}
+    build:
+      context: .
+      target: worker
+    depends_on:
+      console:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: ${ARIA_OLLAMA_HOST:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b-instruct}
+      ARIA_OLLAMA_NUM_CTX: ${ARIA_OLLAMA_NUM_CTX:-8192}
+    volumes:
+      - live:/state
+      - models:/models
+      - index:/app/ML_Model/RAG_Pipeline/data/chroma_db
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -e data/chroma_db/.indexed ]; then
+          python index_knowledge.py
+          touch data/chroma_db/.indexed
+        fi
+        exec python aria_rag_consumer.py
+
+volumes:
+  live:
+  models:
+  index:
+  wazuh_logs:
+    external: true
+    name: ${WAZUH_LOG_VOLUME:-single-node_wazuh_logs}
